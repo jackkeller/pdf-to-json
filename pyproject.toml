@@ -1,0 +1,19 @@
+[project]
+name = "pdf-to-json"
+version = "3.0.0"
+description = "Local web interface for converting PDFs, including scans, to JSON with Docling and PaddleOCR-VL"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "docling[rapidocr,onnxruntime]>=2.159.1,<3",
+    "mlx-vlm>=0.8.5,<0.9",
+    "paddleocr[doc-parser]>=3.8.0,<3.9",
+    "paddlepaddle>=3.3.1,<4",
+    "pypdfium2>=5.15.2",
+]
+
+[tool.uv]
+# PaddleOCR pins opencv-contrib-python. These install the same cv2 module and would overwrite it.
+override-dependencies = [
+    "opencv-python ; sys_platform == 'never'",
+    "opencv-python-headless ; sys_platform == 'never'",
+]

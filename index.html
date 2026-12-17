@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF to JSON</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f7f7f5, #18191b);
+    --panel: light-dark(#ffffff, #212326);
+    --text: light-dark(#1d1f21, #e8e8e6);
+    --muted: light-dark(#63676b, #a0a4a8);
+    --border: light-dark(#d5d6d3, #3a3d41);
+    --accent: light-dark(#0b6b5d, #5cc4b2);
+    --on-accent: light-dark(#ffffff, #10201d);
+    --error: light-dark(#b3261e, #ff9b93);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0 auto;
+    padding: 32px 24px;
+    max-width: 1000px;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, sans-serif;
+  }
+  h1 { margin: 0; font-size: 22px; }
+  #drop {
+    padding: 28px;
+    border: 2px dashed var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    text-align: center;
+    cursor: pointer;
+  }
+  #drop.over, #drop:hover { border-color: var(--accent); }
+  #drop:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #file { position: absolute; opacity: 0; pointer-events: none; }
+  #status { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  #status.error { color: var(--error); }
+  #result { flex: 1; min-height: 240px; display: flex; flex-direction: column; gap: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  select, button {
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel);
+    color: inherit;
+    font: inherit;
+  }
+  button { border-color: var(--accent); background: var(--accent); color: var(--on-accent); cursor: pointer; }
+  pre {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 16px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    font: 13px/1.5 ui-monospace, Menlo, monospace;
+  }
+</style>
+</head>
+<body>
+<h1>PDF to JSON</h1>
+
+<label id="drop">
+  <input id="file" type="file" accept="application/pdf,.pdf">
+  Drop a PDF here, or click to choose one
+</label>
+
+<p id="status" role="status">Files are processed on this computer only.</p>
+
+<section id="result" hidden>
+  <div class="bar">
+    <label>Output
+      <select id="view">
+        <option value="content">Content by section</option>
+        <option value="pages">Content by page</option>
+        <option value="full">Content with positions</option>
+      </select>
+    </label>
+    <button id="save" type="button">Save JSON</button>
+  </div>
+  <pre id="preview" tabindex="0"></pre>
+</section>
+
+<script>
+  const PREVIEW_LIMIT = 200_000;
+  const $ = (id) => document.getElementById(id);
+
+  let outputs = null;
+  let baseName = "";
+  let json = "";
+  let latestRequest = 0;
+
+  function setStatus(message, isError = false) {
+    $("status").textContent = message;
+    $("status").classList.toggle("error", isError);
+  }
+
+  function render() {
+    json = JSON.stringify(outputs[$("view").value], null, 2);
+    $("preview").textContent = json.length > PREVIEW_LIMIT
+      ? `${json.slice(0, PREVIEW_LIMIT)}\n\n… preview cut short. The saved file contains everything.`
+      : json;
+    $("preview").scrollTop = 0;
+  }
+
+  async function convert(file) {
+    const request = ++latestRequest;
+    $("result").hidden = true;
+    setStatus(`Converting ${file.name}… Long scans can take a while.`);
+    try {
+      const res = await fetch("/convert", {
+        method: "POST",
+        headers: { "X-File-Name": encodeURIComponent(file.name) },
+        body: file,
+      });
+      const body = await res.json();
+      if (request !== latestRequest) return;
+      if (!res.ok) throw new Error(body.error);
+
+      outputs = body;
+      baseName = file.name.replace(/\.pdf$/i, "");
+      const pages = body.pages.pages;
+      const blocks = pages.flatMap((page) => page.content);
+      const tables = blocks.filter((block) => block.type === "table").length;
+      const hasText = blocks.some((block) => block.type !== "picture");
+      setStatus(
+        `${file.name}: ${pages.length} ${pages.length === 1 ? "page" : "pages"}, ` +
+        `${tables} ${tables === 1 ? "table" : "tables"}.` +
+        (hasText ? "" : " No text found.") +
+        (body.warnings.length ? ` ${body.warnings.join(" ")}` : "")
+      );
+      render();
+      $("result").hidden = false;
+    } catch (err) {
+      if (request === latestRequest) setStatus(`Couldn't convert ${file.name}: ${err.message}`, true);
+    }
+  }
+
+  $("file").addEventListener("change", (event) => {
+    const [file] = event.target.files;
+    if (file) convert(file);
+    // Lets the same file be chosen again after it changes on disk.
+    event.target.value = "";
+  });
+
+  // Listening on the whole window stops a missed drop from navigating to the PDF.
+  window.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    $("drop").classList.add("over");
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) $("drop").classList.remove("over");
+  });
+  window.addEventListener("drop", (event) => {
+    event.preventDefault();
+    $("drop").classList.remove("over");
+    const [file] = event.dataTransfer.files;
+    if (file) convert(file);
+  });
+
+  $("view").addEventListener("change", render);
+
+  $("save").addEventListener("click", () => {
+    const view = $("view").value;
+    const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${baseName}${view === "content" ? "" : `.${view}`}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+</script>
+</body>
+</html>
